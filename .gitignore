@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 nam_slots.json
 backups/
+calibration/*.wav

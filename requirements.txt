@@ -1,2 +1,5 @@
 mido
 python-rtmidi
+numpy
+scipy
+sounddevice

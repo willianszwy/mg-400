@@ -11,6 +11,7 @@ description: Build and load guitar tones on a NUX MG-400 multi-effects pedal ove
 
 ```
 pip install mido python-rtmidi
+pip install numpy scipy sounddevice   # only for scripts/audio.py
 ```
 
 The pedal must be connected by USB. NUX QuickTone does not need to be open, and it is better **closed** while you apply tones:
@@ -224,6 +225,25 @@ Other commands:
     - `CENTER`: center of the cone, brighter and more aggressive
 - **Values are absolute.** Selecting a model resets that block to the model's defaults. Params you don't list end up at the default, not at their previous value. The tool waits for the pedal to finish loading defaults before it sends your params.
 - **Selecting an AMP also switches the IR** to that amp's matching cab. The tool always sends AMP before IR, so an IR in the JSON wins.
+
+## Audio measurement (scripts/audio.py)
+
+The MG-400 is also a USB audio interface ("NUX Audio"). `scripts/audio.py` records it and measures sound, so a tone can be checked by numbers as well as by settings. It needs `numpy`, `scipy` and `sounddevice`.
+
+- Routing (measured, fw V3.0.3): **USB in 1-2 = processed output, USB in 3-4 = dry guitar (DI)**. In the pedal's normal USB mode, playback from the PC goes to the headphone/line mix only; it is **not** processed. Reamping (`reamp`) needs the pedal's USB reamp setting turned on by the user on the pedal; it is not mapped over MIDI.
+- `noise [SECS]`: noise floor of the current edit buffer with the guitar idle. Use it to find the lowest gate SENS that is silent and to compare presets. Idle floor with a clean preset is about -103 dBFS RMS.
+- `record OUT.wav [SECS]`: records the processed output and the dry DI at the same time (`OUT_di.wav`). Record the user's DI once and reuse it for every comparison. Its peak level is also the level to reamp at, so drives see the same input as with the guitar.
+- `reamp IN.wav OUT.wav`: plays a file into the pedal and records the result.
+- `analyze FILE` prints LUFS, RMS, peak, crest factor and the 1/3-octave spectrum. `compare A B` prints the per-band difference of B against A after loudness matching: "what to change to make B sound like A". Turn it into IR LOW_CUT/HIGH_CUT, amp BASS/MIDDLE/TREB or 10-EQ moves, re-apply with `apply --fast`, and measure again.
+- `signals` regenerates the deterministic test set in `calibration/` (not committed):
+  - `sweep.wav`: 20 Hz-20 kHz sweep at -18 dBFS, for the frequency response of clean presets
+  - `pink.wav`: pink noise
+  - `levels.wav`: plucked G3 at -36 to -6 dBFS, for how gain and compression react to picking strength
+  - `clicks.wav`: clicks, for the delay time, repeats and reverb tail
+
+  A sweep or noise only describes linear blocks (EQ, IR, clean amp). Judge drives with `levels.wav` or a real DI. The de facto standard for characterizing amps is the NAM capture signal (TONE3000 → Create Tone → Capture). Use it when the user has it, but don't commit it.
+- **Safety:** test signals stay at -6 dBFS or lower. Before the first reamp or any NAM preset, ask the user to turn the monitor/headphones down.
+- Matching a commercial recording only works roughly: other instruments mask the guitar. Prefer an isolated guitar track, or a preset/recording the user already likes as the reference. Numbers get the tone close, and the user's ear makes the final call.
 
 ## Tests
 
