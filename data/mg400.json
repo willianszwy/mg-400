@@ -4073,5 +4073,270 @@
    }
   }
  },
- "references_source": "official: NUX 'MG-30 Models List - Models and References' (fw 4.03); inferred: deduced from model name/paired amp, verify by ear"
+ "references_source": "official: NUX 'MG-30 Models List - Models and References' (fw 4.03); inferred: deduced from model name/paired amp, verify by ear",
+ "amp_cab": {
+  "note": "What selecting an AMP model writes into the IR block (read back on fw V3.0.3): IR model byte (+64 = off, NAM turns IR off), MIC/MIC_POS raw bytes (low 4 bits = choice, +32/+16 flags mark amp-linked defaults), LEVEL; LOW_CUT 0 (20 Hz) and HIGH_CUT 100 (20 kHz).",
+  "by_amp": {
+   "1": {
+    "ir": 1,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "2": {
+    "ir": 2,
+    "mic": 35,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "3": {
+    "ir": 3,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "4": {
+    "ir": 4,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "5": {
+    "ir": 5,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "6": {
+    "ir": 6,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "7": {
+    "ir": 7,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "8": {
+    "ir": 8,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "9": {
+    "ir": 9,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "10": {
+    "ir": 10,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "11": {
+    "ir": 11,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "12": {
+    "ir": 12,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "13": {
+    "ir": 13,
+    "mic": 35,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "14": {
+    "ir": 14,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "15": {
+    "ir": 15,
+    "mic": 35,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "16": {
+    "ir": 16,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "17": {
+    "ir": 17,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 51
+   },
+   "18": {
+    "ir": 18,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 54
+   },
+   "19": {
+    "ir": 19,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "20": {
+    "ir": 20,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "21": {
+    "ir": 21,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "22": {
+    "ir": 22,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "23": {
+    "ir": 23,
+    "mic": 33,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "24": {
+    "ir": 24,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "25": {
+    "ir": 25,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 51
+   },
+   "26": {
+    "ir": 33,
+    "mic": 32,
+    "mic_pos": 16,
+    "level": 50
+   },
+   "27": {
+    "ir": 36,
+    "mic": 32,
+    "mic_pos": 16,
+    "level": 54
+   },
+   "28": {
+    "ir": 13,
+    "mic": 34,
+    "mic_pos": 16,
+    "level": 50
+   },
+   "29": {
+    "ir": 13,
+    "mic": 34,
+    "mic_pos": 16,
+    "level": 50
+   },
+   "30": {
+    "ir": 2,
+    "mic": 35,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "31": {
+    "ir": 9,
+    "mic": 34,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "32": {
+    "ir": 15,
+    "mic": 35,
+    "mic_pos": 17,
+    "level": 50
+   },
+   "33": {
+    "ir": 65,
+    "mic": 34,
+    "mic_pos": 16,
+    "level": 50
+   },
+   "34": {
+    "ir": 65,
+    "mic": 34,
+    "mic_pos": 16,
+    "level": 50
+   },
+   "35": {
+    "ir": 65,
+    "mic": 34,
+    "mic_pos": 16,
+    "level": 50
+   },
+   "36": {
+    "ir": 65,
+    "mic": 34,
+    "mic_pos": 16,
+    "level": 50
+   },
+   "37": {
+    "ir": 65,
+    "mic": 34,
+    "mic_pos": 16,
+    "level": 50
+   },
+   "38": {
+    "ir": 65,
+    "mic": 34,
+    "mic_pos": 16,
+    "level": 50
+   },
+   "39": {
+    "ir": 65,
+    "mic": 34,
+    "mic_pos": 16,
+    "level": 50
+   },
+   "40": {
+    "ir": 65,
+    "mic": 34,
+    "mic_pos": 16,
+    "level": 50
+   },
+   "41": {
+    "ir": 65,
+    "mic": 34,
+    "mic_pos": 16,
+    "level": 50
+   },
+   "42": {
+    "ir": 65,
+    "mic": 34,
+    "mic_pos": 16,
+    "level": 50
+   }
+  }
+ },
+ "ir_defaults": {
+  "note": "IR params after selecting a different IR model",
+  "MIC": 0,
+  "MIC_POS": 0,
+  "LEVEL": 50,
+  "LOW_CUT": 0,
+  "HIGH_CUT": 100
+ }
 }

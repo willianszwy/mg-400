@@ -290,7 +290,7 @@ def scene_blocks(preset):
     return out
 
 
-def cmd_apply(path, dry, only_scene=None):
+def cmd_apply(path, dry, only_scene=None, fast=False):
     preset = json.load(open(path, encoding="utf-8-sig"))  # tolerate the BOM some Windows editors add
     scenes = scene_blocks(preset)
     if only_scene:
@@ -300,6 +300,8 @@ def cmd_apply(path, dry, only_scene=None):
     order = preset.get("order")
     if order:
         order_ids(order)  # validate before sending anything
+    if fast and not dry:
+        return apply_fast(preset, plans, order)
     s = Sender(dry)
     print(f"Applying '{preset.get('name', path)}'{' (dry run)' if dry else ''}")
     if order:  # one chain order per preset (shared by all scenes)
@@ -317,6 +319,73 @@ def cmd_apply(path, dry, only_scene=None):
         verify_buffer(s, plans, order)
     if len(plans) > 1:
         s.cc(SCENE_CC, 0, "back to SCN1")
+    print("Done. Edit buffer only - use `save SLOT --name ... --yes` (or save on the pedal) to keep it.")
+
+
+def set_value(chunk, idx, val):
+    """Write one unpacked value back into a raw chunk, keeping the bits unpack() does not read."""
+    t = 10 + 3 * (idx // 2)
+    if idx % 2 == 0:
+        chunk[t] = val & 0x7F
+    else:
+        chunk[t + 1] = (chunk[t + 1] & ~1) | ((val >> 6) & 1)
+        chunk[t + 2] = ((val << 1) & 0x7F) | (chunk[t + 2] & 1)
+
+
+def build_chunks(base, plans, order):
+    """Edit buffer chunks with the preset written in: the same result as the CC path, built offline.
+    A model change loads that model's defaults (measured on the pedal) before the preset's params."""
+    chunks = [list(c) for c in base]
+    for n, plan in plans.items():
+        c = chunks[n - 1]
+        v = unpack(c)
+        for blk, spec, steps in plan:
+            if "model" in spec:
+                kind = slot_kind(blk, spec)
+                num, info = find_model(kind, spec["model"])
+                old = decode_slot_model(blk, v[TYPE_AT[blk]])
+                changed = (old[0], old[1]) != (kind, num)
+                if blk == "IR":
+                    if changed:
+                        d = MAP["ir_defaults"]
+                        for k, name in enumerate(("MIC", "MIC_POS", "LEVEL", "LOW_CUT", "HIGH_CUT")):
+                            set_value(c, PARAM_AT["IR"] + k, d[name])
+                else:
+                    # Deterministic: every block named in the preset starts from its model defaults, so the
+                    # result does not depend on what the slot held before (the CC path keeps old values
+                    # when the model does not change).
+                    for q in params_for(kind, info):
+                        if q.get("default") is not None and q["index"] < SLOT_SIZE[blk]:
+                            set_value(c, PARAM_AT[blk] + q["index"], q["default"])
+                if blk == "AMP" and changed:  # the pedal also switches the IR to the amp's cab
+                    cab = MAP["amp_cab"]["by_amp"][str(num)]
+                    set_value(c, TYPE_AT["IR"], cab["ir"])
+                    for k, x in enumerate((cab["mic"], cab["mic_pos"], cab["level"], 0, 100)):
+                        set_value(c, PARAM_AT["IR"] + k, x)
+                    v = unpack(c)
+            for cc, val, _ in steps:
+                idx, mask = cc_location(cc)
+                # IR MIC/MIC_POS written by CC are plain choice values (the flag bits only come from amp defaults)
+                set_value(c, idx, val)
+    if order:
+        for c in chunks:
+            for k, bid in enumerate(order_ids(order)):
+                set_value(c, ORDER_AT + k, bid)
+    return chunks
+
+
+def apply_fast(preset, plans, order):
+    """Write the whole edit buffer by SysEx (3 chunks, about 1 s) instead of one CC at a time."""
+    s = Sender(False)
+    print(f"Applying '{preset.get('name')}' (fast: SysEx edit-buffer write)")
+    base = read_edit_buffer(s.out, s.inp)
+    for i, c in enumerate(build_chunks(base, plans, order)):
+        data = c[1:-1]
+        data[3], data[4] = 0x0C, 0x01  # edit buffer, write
+        sysex_exchange(s.out, s.inp, data[3:], SX + [0x0C, 0x03])
+    s.cc(SCENE_CC, 0, "select SCN1 (reload)")
+    s.settle(SCENE_CC)
+    verify_buffer(s, plans, order)
     print("Done. Edit buffer only - use `save SLOT --name ... --yes` (or save on the pedal) to keep it.")
 
 
@@ -737,6 +806,7 @@ def main():
     sub.add_parser("ports")
     p = sub.add_parser("list"); p.add_argument("block", nargs="?"); p.add_argument("model", nargs="?")
     p = sub.add_parser("apply"); p.add_argument("preset"); p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--fast", action="store_true", help="write the whole edit buffer by SysEx (~1 s) instead of CCs")
     p.add_argument("--scene", type=int, choices=[1, 2, 3], help="apply only this scene")
     p = sub.add_parser("scene"); p.add_argument("n", type=int, choices=[1, 2, 3])
     p = sub.add_parser("order"); p.add_argument("blocks", nargs="*", help="all 10 blocks in chain order; empty = default")
@@ -767,7 +837,7 @@ def main():
     elif a.cmd == "list":
         cmd_list(a.block, a.model)
     elif a.cmd == "apply":
-        cmd_apply(a.preset, a.dry_run, a.scene)
+        cmd_apply(a.preset, a.dry_run, a.scene, a.fast)
     elif a.cmd == "scene":
         Sender(False).cc(SCENE_CC, a.n - 1, f"select SCN{a.n}")
     elif a.cmd == "order":
