@@ -35,6 +35,8 @@ claude › Saved to 1B "FUZZ SOLO". The pedal acknowledged all 3 scenes.
 | ➕ **Two drives / two delays** | Put a second drive in the CMP or MOD slot, or a second delay in the RVB slot |
 | 🏷️ **Save & name** | Writes the slot over SysEx with a name of up to 16 characters, then reads it back to check |
 | 📋 **Copy** | Move presets between slots byte for byte |
+| 🔍 **Read any slot** | `show`/`export` decode a stored preset into models and params, or into a JSON you can re-apply |
+| 🛟 **Auto-backup** | Every overwrite saves the old slot to `backups/` first. `restore` undoes it, and `backup` dumps all 128 slots |
 | 🧠 **NAM from TONE3000** | Finds the best-rated capture of the real amp (by downloads, A2-Lite ESR and calibration), **downloads the `.nam` for you**, and builds the preset around it. You load it into a NAM slot with QuickTone. |
 | 🔎 **Real gear references** | Every model shows what it is based on, so `SUPER RVB` is a Fender **Super-Sonic** and not a Super Reverb. Taken from NUX's official model list. |
 
@@ -45,6 +47,7 @@ Built and tuned on a real pedal, by ear, with the guitarist in the loop:
 | Preset | Gear on the MG-400 | Scenes |
 |---|---|---|
 | `jm_cnt` · 2000s blues-pop | Vibro-King, Horseman OD (Klon), TS808 | rhythm · solo · intro |
+| `jm_blf` · late-2000s live blues-pop lead | Twin + Horseman (Klon) in the CMP slot + TS808 stacked | rhythm · solo · intro |
 | `jm_igf` · 80s-flavoured soft rock | Deluxe Reverb + ST Singer (Dumble), fuzz solo | rhythm · fuzz solo · intro |
 | `dg_cn` · late-70s prog anthem lead | Hiwatt, Dyna Comp, Big Muff + RC Boost | rhythm · solo · intro |
 | `dg_soy` · 70s British prog lead | Hiwatt, Dyna Comp, Power Boost, Tape Echo | rhythm · solo · intro |
@@ -72,7 +75,7 @@ On Windows, clone it to `%USERPROFILE%\.claude\skills\nux-mg400`.
 
 Then connect the MG-400 by USB, open Claude Code and ask for a tone. **Keep QuickTone closed while Claude works.** QuickTone doesn't see MIDI edits, and a stale QuickTone window can push old settings back to the pedal.
 
-> ⚠️ Saving overwrites the slot. Claude reads the slot's current name and asks before saving. Still, export a backup in QuickTone first if you care about your presets.
+> ⚠️ Saving overwrites the slot. Claude reads the slot's current name and asks before saving. The tool also backs up the old slot to `backups/` automatically, and `restore` brings it back.
 
 ## Command line
 
@@ -88,7 +91,14 @@ python scripts/mg400.py scene 2                           # jump to the solo sce
 python scripts/mg400.py order GATE CMP EFX AMP IR EQ DLY MOD RVB PL
 python scripts/mg400.py save 2B --name "TX SHUFFLE" --yes
 python scripts/mg400.py copy 15A 2A --yes
+python scripts/mg400.py slots                             # names of all 128 slots, without switching presets
+python scripts/mg400.py show 7B                           # decode a slot: order, models, params per scene
+python scripts/mg400.py export 7B --out mine.json         # turn any slot into a preset JSON
+python scripts/mg400.py backup                            # dump all 128 slots to backups/
+python scripts/mg400.py restore backups/<file>.json 4C --yes
 ```
+
+`save`, `copy` and `restore` back up the slot they overwrite before writing. `apply` reads the pedal back and re-sends anything that didn't land.
 
 See [SKILL.md](SKILL.md) for the preset JSON format, scenes and every option.
 
@@ -109,7 +119,7 @@ The protocol works like this:
 | Params | each block has a base CC, and its params follow from there (CMP 14, EFX 18, AMP 24, EQ 32, GATE 44, MOD 48, DLY 54, RVB 62, IR 66, PL 74) |
 | Scenes | **CC79** = 0-2. CC edits only change the active scene |
 | Chain order | SysEx `F0 43 58 70 0D 01 <10 block ids> 00 00 F7` |
-| Read / save | SysEx `0C` (edit buffer) and `0B` (slots): 3 chunks of 219 bytes, one per scene, with the name packed as 2 chars per 3 bytes |
+| Read / save | SysEx `0C` (edit buffer) and `0B` (slots, read with op `00` without switching): 3 chunks of 219 bytes, one per scene. From byte 10 on, values are packed 2 per 3 bytes: model bytes, params, chain order and name |
 
 Some lessons learned the hard way are written into the skill so Claude doesn't repeat them:
 

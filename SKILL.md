@@ -36,15 +36,15 @@ Check the connection with `python scripts/mg400.py ports`. Both `NUX MG-400 MIDI
    - `set AMP GAIN 60 --model "SUPER RVB"` changes a single param.
    - `set IR HIGH_CUT 6.5khz` changes an IR param. IR params don't need `--model`.
    - Re-apply the JSON for bigger changes. Keep the JSON in sync with what the user liked.
-6. **Save only with explicit consent.** Saving **overwrites** a slot. Ask which slot to use and confirm it may be overwritten. Run `name` first to tell the user what is in the slot now. Then:
-   - `python scripts/mg400.py name` shows what is in the edit buffer now.
+6. **Save only with explicit consent.** Saving **overwrites** a slot. Ask which slot to use and confirm it may be overwritten.
+   - `python scripts/mg400.py slots 4C` reads the name stored in a slot **without switching to it**, so the edit buffer stays intact. Use `slots` with no args for all 128, or a range like `slots 1A-8D`. Tell the user what the slot holds now, e.g. "4C holds your EJ CLIFFS". When the target is one of the user's own presets (not a factory one), ask again before overwriting. Factory banks repeat, so a factory name usually also lives in a later bank: say so.
    - `python scripts/mg400.py save 12A --name "BLUES TX" --same-scenes --yes` saves a one-tone preset.
    - `python scripts/mg400.py save 12A --name "PROG MIX" --yes` saves a preset with a `scenes` section.
    - The pedal acknowledges each chunk.
-   - Suggest a QuickTone backup (export) before overwriting presets the user cares about.
-7. **Verify.** Switch to another slot and back, then run `name` to confirm the save.
+   - `save`, `copy` and `restore` **back up the old content of the target slot** to `backups/<time>_presave_<slot>.json` before writing, and they print the path. Undo with `restore <file> --yes`. Mention the backup when you overwrite something.
+7. **Verify.** Run `show SLOT` (no slot switch) and check the name, models and scenes in the stored slot.
 
-Always pass `--name` when saving. The user may have switched presets on the pedal while playing, and then the edit buffer holds another slot's name and tone. Before saving, run `program SLOT` and re-apply the JSON so the buffer is certainly the tone you mean.
+Always pass `--name` when saving. The user may have switched presets on the pedal while playing, and then the edit buffer holds another slot's name and tone. Before saving, run `program SLOT` and re-apply the JSON so the buffer is certainly the tone you mean. `apply` reads the edit buffer back at the end and checks that every CC landed (`Verified: ...`). It re-sends the blocks that missed once, and it stops with an error if they still differ. Never save after that error.
 
 **Always include `PL` in full presets**, as `"PL": {"params": {"LEVEL": 50, "MIN": 25, "MAX": 100}}`. The MG-400 has a built-in expression pedal that controls volume between MIN and MAX. Factory presets can have MIN 0, which is silence with the pedal heel down, and a preset that leaves PL alone inherits it. PL is CC74 LEVEL (50 = 0 dB), CC75 MIN, and CC76 MAX (inferred).
 
@@ -183,7 +183,10 @@ Every preset holds **3 scenes**. Each scene is a full copy of all blocks, and th
 Put the rhythm tone in `blocks` (SCN1) and write SCN2 and SCN3 as overrides. See `presets/jm_cnt.json`.
 
 Other commands:
-- `copy 15A 2A --yes` copies a stored preset to another slot, byte for byte, with all scenes and the order. It overwrites the target, so check the target's name first and ask.
+- `copy 15A 2A --yes` copies a stored preset to another slot, byte for byte, with all scenes and the order. It reads the source without switching slots, and it backs up the target first. It overwrites the target, so check the target's name with `slots` and ask.
+- `show [SLOT] [--scene N]` decodes a stored slot, or the edit buffer when no slot is given, into its order, models, on/off and params per scene. Use it to see what a user's preset really is before changing it ("make my 7B brighter"), and to check a save.
+- `export [SLOT] [--out file.json]` writes a slot as a preset JSON that `apply` takes back (round trip checked on the pedal). Use it to start from one of the user's or a factory preset, or to turn a tone tweaked on the pedal into a file. Exports describe the gear, so rename them to neutral codes before committing.
+- `slots [SLOT|RANGE ...]` lists stored names. `backup [SLOT|RANGE ...] [--out F]` dumps slots to JSON (default: all 128, into `backups/`, which is gitignored). `restore FILE [SLOT ...] [--to SLOT] --yes` writes them back. Offer a full `backup` before a session that will overwrite several slots.
 - `program 15B` switches slots. Slots run 1A..32D, or 0-127.
 - `model BLOCK MODEL [--off]` selects a model.
 - `onoff BLOCK on|off --model M` turns a block on or off.
@@ -240,6 +243,7 @@ Other commands:
   - A real capture often beats the modeled amp. When the user has one of the target amp, offer it, e.g. a Dual Rectifier capture for a prog-metal rhythm.
   - Loading new NAM or IR files over MIDI is not mapped yet. The user loads them with QuickTone.
 - `save` stores the current edit buffer. Make sure the buffer holds the tone you want: apply, let the user confirm, then save.
+- Preset decoding (`show`/`export`): one chunk is one scene. The unpacked values are the model byte per slot at 0-8 (+32 alternate type, +64 bypass), params from CMP 15, EFX 20, AMP 27, EQ 36, GATE 49, MOD 54, DLY 61, RVB 70, IR 75 and PL 85, the order at 92-101 and the name at 104-119. IR MIC/MIC_POS carry extra flag bits (SM57 reads 35), so only the low 4 bits are the choice. The last bytes vary per preset and may be a checksum, so presets are not written by building SysEx from scratch. Writes still go through CCs plus `save`, or byte for byte through `copy`/`restore`.
 - If the USB cable drops mid-run, the result can be half-applied. You may see "No reply from pedal" or a missing port. Reconnect, re-apply the whole preset, and only then save.
 - **Never run two pedal commands at the same time.** A full 3-scene `apply` takes about 30 s or more because it waits for the pedal after each model change. Give the shell a long timeout, about 5 min, and don't start another `apply` or `save` while one is still running, even one moved to the background. Two writers interleave and the saved preset can come out mixed. If a run seems stuck, check that the process is gone before retrying.
 

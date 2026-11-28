@@ -16,7 +16,15 @@ Commands:
                                       write the edit buffer to SLOT (OVERWRITES it), optionally renamed;
                                       --same-scenes copies SCN1 into SCN2/SCN3 for one-tone presets
   copy SRC DST --yes                  copy a stored preset to another slot (OVERWRITES DST), byte for byte
+  slots [SLOT|RANGE ...]              list the names stored in slots (reads them, no slot switch)
+  show [SLOT] [--scene N]             decode a stored slot (or the edit buffer) into models and params
+  export [SLOT] [--out FILE]          write a slot (or the edit buffer) as a preset JSON that `apply` takes
+  backup [SLOT|RANGE ...] [--out F]   dump stored slots to a JSON file (default: all, into backups/)
+  restore FILE [SLOT ...] [--to SLOT] --yes
+                                      write slots back from a backup file (OVERWRITES them)
   monitor [SECONDS]                   print what the pedal sends
+
+save, copy and restore back up the slot they overwrite to backups/ first (undo with `restore`).
 
 CC edits only change the edit buffer; use `save` (or save on the pedal) to keep them.
 """
@@ -305,9 +313,62 @@ def cmd_apply(path, dry, only_scene=None):
                 s.cc(cc, v, label)
                 if i == 0 and "model" in spec:
                     s.settle(cc)
+    if not dry:
+        verify_buffer(s, plans, order)
     if len(plans) > 1:
         s.cc(SCENE_CC, 0, "back to SCN1")
     print("Done. Edit buffer only - use `save SLOT --name ... --yes` (or save on the pedal) to keep it.")
+
+
+def cc_location(cc):
+    """CC number -> (index in the unpacked scene, mask) or None for CCs that are not stored per scene."""
+    for slot, b in BLOCKS.items():
+        if cc == b["type_cc"] and slot in TYPE_AT:
+            return TYPE_AT[slot], 0x7F
+        if b["param_cc"] <= cc < b["param_cc"] + SLOT_SIZE[slot]:
+            k = cc - b["param_cc"]
+            return PARAM_AT[slot] + k, (0x0F if slot == "IR" and k < 2 else 0x7F)
+    return None
+
+
+def verify_buffer(s, plans, order, retry=True):
+    """Read the edit buffer back and check every CC the plan sent landed; resend the misses once."""
+    chunks = read_edit_buffer(s.out, s.inp)
+    misses = {}
+    for n, plan in plans.items():
+        v = unpack(chunks[n - 1])
+        want = {}
+        for _, _, steps in plan:
+            for cc, val, label in steps:
+                want[cc] = (val, label)  # the last value sent for a CC wins
+        for cc, (val, label) in want.items():
+            loc = cc_location(cc)
+            if loc and (v[loc[0]] & loc[1]) != (val & loc[1]):
+                misses.setdefault(n, []).append((cc, val, label, v[loc[0]]))
+    if order and unpack(chunks[0])[ORDER_AT:ORDER_AT + 10] != order_ids(order):
+        print("  ! chain order did not land")
+        if retry:
+            send_order(s, order)
+    if not misses:
+        print(f"Verified: the edit buffer matches the preset ({sum(len(p) for p in plans.values())} blocks).")
+        return True
+    for n, items in misses.items():
+        for cc, val, label, got in items:
+            print(f"  ! SCN{n} {label}: pedal has {got}, expected {val}")
+    if not retry:
+        sys.exit("Edit buffer still differs from the preset. Check the USB cable and re-apply before saving.")
+    print("  re-sending the blocks that missed...")
+    for n, items in misses.items():
+        bad = {cc for cc, *_ in items}
+        s.cc(SCENE_CC, n - 1, f"select SCN{n}")
+        s.settle(SCENE_CC)
+        for blk, spec, steps in plans[n]:
+            if bad & {cc for cc, _, _ in steps}:  # whole block: a model CC would reset the params after it
+                for i, (cc, val, label) in enumerate(steps):
+                    s.cc(cc, val, label)
+                    if i == 0 and "model" in spec:
+                        s.settle(cc)
+    return verify_buffer(s, plans, order, retry=False)
 
 
 # --- SysEx: preset data (edit buffer / slots) ---------------------------------
@@ -382,6 +443,237 @@ def read_edit_buffer(out, inp):
     return chunks
 
 
+def read_slot(out, inp, n, chunks=(0, 1, 2)):
+    """Read a stored preset straight from its slot (no program change, the edit buffer is untouched)."""
+    for _ in inp.iter_pending():
+        pass
+    got = []
+    for ch in chunks:
+        msg = sysex_exchange(out, inp, [0x0B, 0x00, n, ch, 0, 0, 0, 0, 0, 0], SX + [0x0B, 0x02, n, ch])
+        if len(msg) != 219:
+            sys.exit(f"Unexpected reply reading slot {slot_label(n)} chunk {ch} ({len(msg)} bytes)")
+        got.append(msg)
+    return got
+
+
+BACKUP_DIR = os.path.join(HERE, "..", "backups")
+
+
+def write_backup(slots, path=None, why="backup"):
+    """slots: {slot_number: [3 chunks]}. Writes a JSON backup and returns its path."""
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    if path is None:
+        tag = "-".join(slot_label(n) for n in sorted(slots)) if len(slots) <= 4 else f"{len(slots)}slots"
+        path = os.path.join(BACKUP_DIR, f"{time.strftime('%Y%m%d-%H%M%S')}_{why}_{tag}.json")
+    data = {"format": "mg400-backup-1", "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "slots": {slot_label(n): {"name": decode_name(c[0]), "chunks": [bytes(x).hex() for x in c]}
+                      for n, c in sorted(slots.items())}}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    return os.path.normpath(path)
+
+
+def backup_before_overwrite(out, inp, n, why):
+    chunks = read_slot(out, inp, n)
+    path = write_backup({n: chunks}, why=why)
+    print(f"Slot {slot_label(n)} held {decode_name(chunks[0])!r}; backed up to {path}")
+    return chunks
+
+
+def write_slot(out, inp, n, chunks, name=None):
+    for i, c in enumerate(chunks):
+        data = list(c[1:-1])                  # strip F0/F7
+        data[3], data[4], data[5], data[6] = 0x0B, 0x01, n, i   # stored preset, write, target slot, chunk
+        if name is not None:
+            data[NAME_AT - 1:NAME_AT - 1 + 24] = encode_name(name)
+        sysex_exchange(out, inp, data[3:], SX + [0x0B, 0x03, n, i])
+
+
+def expand_slots(items):
+    """Slots like 4C, ranges like 1A-8D, or 'all' / nothing for all 128."""
+    if not items or [str(i).upper() for i in items] == ["ALL"]:
+        return list(range(128))
+    out = []
+    for it in items:
+        if "-" in str(it):
+            a, b = (parse_slot(x) for x in str(it).split("-", 1))
+            out += range(min(a, b), max(a, b) + 1)
+        else:
+            out.append(parse_slot(it))
+    return sorted(set(out))
+
+
+def cmd_slots(items):
+    out, inp = open_port("out"), open_port("in")
+    for n in expand_slots(items):
+        print(f"{slot_label(n):>4}  {decode_name(read_slot(out, inp, n, chunks=(0,))[0])}")
+
+
+def cmd_backup(items, path):
+    out, inp = open_port("out"), open_port("in")
+    slots = {n: read_slot(out, inp, n) for n in expand_slots(items)}
+    print(f"Backed up {len(slots)} slot(s) to {write_backup(slots, path, why='backup')}")
+
+
+def cmd_restore(path, items, to, yes):
+    data = json.load(open(path, encoding="utf-8-sig"))
+    if data.get("format") != "mg400-backup-1":
+        sys.exit(f"{path} is not an mg400 backup file.")
+    stored = {parse_slot(k): v for k, v in data["slots"].items()}
+    want = expand_slots(items) if items else sorted(stored)
+    missing = [slot_label(n) for n in want if n not in stored]
+    if missing:
+        sys.exit(f"Not in the backup: {missing}. It holds: {[slot_label(n) for n in sorted(stored)]}")
+    if to is not None and len(want) != 1:
+        sys.exit("--to needs exactly one slot to restore.")
+    targets = {n: (parse_slot(to) if to is not None else n) for n in want}
+    if not yes:
+        plan = ", ".join(f"{stored[n]['name']!r} -> {slot_label(d)}" for n, d in targets.items())
+        sys.exit(f"This overwrites: {plan}. Re-run with --yes once the user agreed.")
+    out, inp = open_port("out"), open_port("in")
+    before = {d: read_slot(out, inp, d) for d in targets.values()}
+    print(f"Backed up the {len(before)} target slot(s) to {write_backup(before, why='prerestore')}")
+    for n, d in targets.items():
+        write_slot(out, inp, d, [list(bytes.fromhex(h)) for h in stored[n]["chunks"]])
+        print(f"Restored {stored[n]['name']!r} to {slot_label(d)}")
+
+
+# --- Decoding a preset chunk (one chunk = one scene) --------------------------
+# From byte 10 on, the chunk is a list of values packed in triplets (a, b, c) -> [a, ((b & 1) << 6) | (c >> 1)].
+# Mapped on the pedal (fw V3.0.3) by moving every CC and diffing the edit buffer:
+#   v[0..8]  model byte per slot: model number, +32 alternate block type, +64 bypassed
+#   params   from PARAM_AT[slot] + param index;  v[92..101] chain order (block ids = type CCs);  v[104..119] name
+TYPE_AT = {"CMP": 0, "EFX": 1, "AMP": 2, "EQ": 3, "GATE": 4, "MOD": 5, "DLY": 6, "RVB": 7, "IR": 8}
+PARAM_AT = {"CMP": 15, "EFX": 20, "AMP": 27, "EQ": 36, "GATE": 49, "MOD": 54, "DLY": 61, "RVB": 70, "IR": 75, "PL": 85}
+ORDER_AT = 92
+
+
+def unpack(chunk):
+    v = []
+    for t in range(10, 217, 3):
+        v += [chunk[t], ((chunk[t + 1] & 1) << 6) | (chunk[t + 2] >> 1)]
+    return v
+
+
+def unit_value(p, v):
+    """A value `apply` accepts that maps back to the same CC value."""
+    scale = p.get("scale")
+    if "choices" in p:  # IR MIC / MIC_POS carry flag bits above the choice (seen 35 = SM57, 17 = MIDDLE)
+        return p["choices"][v & 0x0F] if (v & 0x0F) < len(p["choices"]) else v
+    if scale == "db15": return f"{-15 + 0.3 * v:+.1f}db"
+    if scale == "db12": return f"{-12 + 0.24 * v:+.2f}db"
+    if scale == "lowcut": return f"{20 * 50 ** (v / 100):.1f}hz"
+    if scale == "highcut": return f"{5000 * 4 ** (v / 100):.0f}hz"
+    return v
+
+
+def decode_slot_model(slot, byte):
+    """Model byte -> (kind, number, info, on). kind is the block type the slot hosts."""
+    on = not byte & OFF
+    if slot == "AMP" or slot not in ALT_TYPE:
+        num = byte & (OFF - 1)
+        return slot, num, MAP["models"].get(slot, {}).get(str(num)), on
+    kind = ALT_TYPE[slot] if byte & ALT_FLAG else slot
+    num = byte & (ALT_FLAG - 1)
+    if kind != slot:  # undo the skipped models of this slot's alternate list
+        skip = ALT_SKIP.get(slot, set())
+        for n, m in sorted(MAP["models"][kind].items(), key=lambda x: int(x[0])):
+            if m["name"] in skip and int(n) <= num:
+                num += 1
+    return kind, num, MAP["models"].get(kind, {}).get(str(num)), on
+
+
+def decode_scene(chunk):
+    v = unpack(chunk)
+    blocks = {}
+    for slot in MAP["chain_order"]:
+        spec = {}
+        if slot in TYPE_AT:
+            kind, num, info, on = decode_slot_model(slot, v[TYPE_AT[slot]])
+            if kind != slot:
+                spec["as"] = kind
+            spec["model"] = info["name"] if info else num
+            spec["on"] = on
+        else:
+            kind, info = slot, None
+        params = {}
+        for p in params_for(kind, info):
+            if p["index"] < SLOT_SIZE[slot]:
+                params[p["name"]] = unit_value(p, v[PARAM_AT[slot] + p["index"]])
+        if params:
+            spec["params"] = params
+        blocks[slot] = spec
+    ids = {b["type_cc"]: n for n, b in BLOCKS.items()}
+    order = [ids.get(x, f"?{x}") for x in v[ORDER_AT:ORDER_AT + 10]]
+    return blocks, order
+
+
+def chunks_for(slot):
+    out, inp = open_port("out"), open_port("in")
+    if slot is None:
+        c = read_edit_buffer(out, inp)
+        return c, f"edit buffer (slot {slot_label(c[0][6])})"
+    n = parse_slot(slot)
+    return read_slot(out, inp, n), f"slot {slot_label(n)}"
+
+
+def to_preset(chunks):
+    scenes = [decode_scene(c) for c in chunks]
+    base, order = scenes[0]
+    preset = {"name": decode_name(chunks[0]), "order": order, "blocks": base}
+    over = {}
+    for n, (blocks, _) in enumerate(scenes[1:], start=2):
+        d = {}
+        for slot, spec in blocks.items():
+            b = base[slot]
+            if spec == b:
+                continue
+            if spec.get("model") == b.get("model") and spec.get("as") == b.get("as") and "model" in spec:
+                o = {k: spec[k] for k in ("as", "model", "on") if k in spec}
+                pd = {k: x for k, x in spec.get("params", {}).items() if b.get("params", {}).get(k) != x}
+                if pd:
+                    o["params"] = pd
+                d[slot] = o
+            elif "model" not in spec:
+                d[slot] = {"params": {k: x for k, x in spec["params"].items() if b["params"].get(k) != x}}
+            else:
+                d[slot] = spec
+        if d:
+            over[str(n)] = {"blocks": d}
+    if over:
+        preset["scenes"] = over
+    return preset
+
+
+def fmt_block(slot, spec):
+    if "model" not in spec:
+        return f"  {slot:5} " + "  ".join(f"{k}={x}" for k, x in spec.get("params", {}).items())
+    kind = f"{slot}->{spec['as']}" if "as" in spec else slot
+    ps = "  ".join(f"{k}={x}" for k, x in spec.get("params", {}).items())
+    return f"  {kind:9} {'ON ' if spec['on'] else 'off'} {str(spec['model']):16} {ps}"
+
+
+def cmd_show(slot, scene):
+    chunks, where = chunks_for(slot)
+    print(f"{where}: {decode_name(chunks[0])!r}")
+    for n in ([scene] if scene else (1, 2, 3)):
+        blocks, order = decode_scene(chunks[n - 1])
+        print(f" SCN{n}  order: {' -> '.join(order)}")
+        for b in order:
+            if b in blocks:
+                print(fmt_block(b, blocks[b]))
+
+
+def cmd_export(slot, path):
+    chunks, where = chunks_for(slot)
+    text = json.dumps(to_preset(chunks), indent=2)
+    if path:
+        open(path, "w", encoding="utf-8").write(text + "\n")
+        print(f"Exported {where} {decode_name(chunks[0])!r} to {path}")
+    else:
+        print(text)
+
+
 def cmd_name():
     out, inp = open_port("out"), open_port("in")
     chunks = read_edit_buffer(out, inp)
@@ -400,31 +692,20 @@ def cmd_save(slot, name, yes, same_scenes=False):
                  "The user may have switched presets. Pass --name, or switch back and re-apply first.")
     if same_scenes:  # one-tone preset: SCN2/SCN3 become exact copies of SCN1 (no stale params in bypassed blocks)
         chunks = [chunks[0][:7] + [i] + chunks[0][8:] for i in range(3)]
-    for i, c in enumerate(chunks):
-        data = c[1:-1]                    # strip F0/F7
-        data[3], data[4], data[5] = 0x0B, 0x01, n   # stored preset, write, target slot
-        if name is not None:
-            data[NAME_AT - 1:NAME_AT - 1 + 24] = encode_name(name)
-        ack = sysex_exchange(out, inp, data[3:], SX + [0x0B, 0x03, n, i])
+    backup_before_overwrite(out, inp, n, "presave")
+    write_slot(out, inp, n, chunks, name)
     print(f"Saved to {slot_label(n)} as {name if name is not None else old!r} (pedal acknowledged all 3 chunks).")
 
 
 def cmd_copy(src, dst, yes):
     """Copy a stored preset to another slot byte for byte (all scenes, order, name)."""
-    import mido
     s, d = parse_slot(src), parse_slot(dst)
     if not yes:
         sys.exit(f"This overwrites slot {slot_label(d)}. Re-run with --yes once the user agreed.")
     out, inp = open_port("out"), open_port("in")
-    out.send(mido.Message("program_change", channel=CH, program=s))
-    time.sleep(0.8)
-    chunks = read_edit_buffer(out, inp)
-    if chunks[0][6] != s:
-        sys.exit(f"Pedal did not load {slot_label(s)} (edit buffer is from {slot_label(chunks[0][6])}).")
-    for i, c in enumerate(chunks):
-        data = c[1:-1]
-        data[3], data[4], data[5] = 0x0B, 0x01, d
-        sysex_exchange(out, inp, data[3:], SX + [0x0B, 0x03, d, i])
+    chunks = read_slot(out, inp, s)
+    backup_before_overwrite(out, inp, d, "precopy")
+    write_slot(out, inp, d, chunks)
     print(f"Copied {slot_label(s)} {decode_name(chunks[0])!r} -> {slot_label(d)} (pedal acknowledged all 3 chunks).")
 
 
@@ -468,6 +749,15 @@ def main():
     p = sub.add_parser("copy"); p.add_argument("src"); p.add_argument("dst"); p.add_argument("--yes", action="store_true")
     p = sub.add_parser("save"); p.add_argument("slot"); p.add_argument("--name"); p.add_argument("--yes", action="store_true")
     p.add_argument("--same-scenes", action="store_true", help="copy SCN1 into SCN2 and SCN3 (presets without scenes)")
+    p = sub.add_parser("slots"); p.add_argument("slots", nargs="*", help="slots like 4C or ranges like 1A-8D; empty = all")
+    p = sub.add_parser("show"); p.add_argument("slot", nargs="?", help="stored slot like 4C; empty = edit buffer")
+    p.add_argument("--scene", type=int, choices=[1, 2, 3])
+    p = sub.add_parser("export"); p.add_argument("slot", nargs="?", help="stored slot like 4C; empty = edit buffer")
+    p.add_argument("--out", help="output preset JSON (default: print)")
+    p = sub.add_parser("backup"); p.add_argument("slots", nargs="*", help="slots like 4C or ranges like 1A-8D; empty = all 128")
+    p.add_argument("--out", help="output JSON file (default: backups/<time>.json)")
+    p = sub.add_parser("restore"); p.add_argument("file"); p.add_argument("slots", nargs="*")
+    p.add_argument("--to", help="restore the one given slot into this other slot"); p.add_argument("--yes", action="store_true")
     p = sub.add_parser("monitor"); p.add_argument("seconds", nargs="?", type=float, default=30)
     a = ap.parse_args()
 
@@ -506,6 +796,16 @@ def main():
         cmd_copy(a.src, a.dst, a.yes)
     elif a.cmd == "save":
         cmd_save(a.slot, a.name, a.yes, a.same_scenes)
+    elif a.cmd == "slots":
+        cmd_slots(a.slots)
+    elif a.cmd == "show":
+        cmd_show(a.slot, a.scene)
+    elif a.cmd == "export":
+        cmd_export(a.slot, a.out)
+    elif a.cmd == "backup":
+        cmd_backup(a.slots, a.out)
+    elif a.cmd == "restore":
+        cmd_restore(a.file, a.slots, a.to, a.yes)
     elif a.cmd == "monitor":
         inp = open_port("in"); end = time.time() + a.seconds
         while time.time() < end:
