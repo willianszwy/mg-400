@@ -100,6 +100,8 @@ python scripts/mg400.py restore backups/<file>.json 4C --yes
 
 `save`, `copy` and `restore` back up the slot they overwrite before writing. `apply` reads the pedal back and re-sends anything that didn't land.
 
+Offline tests (no pedal needed): `python -m unittest discover tests`.
+
 See [SKILL.md](SKILL.md) for the preset JSON format, scenes and every option.
 
 ## Under the hood

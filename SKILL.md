@@ -46,7 +46,7 @@ Check the connection with `python scripts/mg400.py ports`. Both `NUX MG-400 MIDI
 
 Always pass `--name` when saving. The user may have switched presets on the pedal while playing, and then the edit buffer holds another slot's name and tone. Before saving, run `program SLOT` and re-apply the JSON so the buffer is certainly the tone you mean. `apply` reads the edit buffer back at the end and checks that every CC landed (`Verified: ...`). It re-sends the blocks that missed once, and it stops with an error if they still differ. Never save after that error.
 
-**Always include `PL` in full presets**, as `"PL": {"params": {"LEVEL": 50, "MIN": 25, "MAX": 100}}`. The MG-400 has a built-in expression pedal that controls volume between MIN and MAX. Factory presets can have MIN 0, which is silence with the pedal heel down, and a preset that leaves PL alone inherits it. PL is CC74 LEVEL (50 = 0 dB), CC75 MIN, and CC76 MAX (inferred).
+**Always include `PL` in full presets**, as `"PL": {"params": {"LEVEL": 50, "MIN": 25, "MAX": 100}}`. The MG-400 has a built-in expression pedal that controls volume between MIN and MAX. Factory presets can have MIN 0, which is silence with the pedal heel down, and a preset that leaves PL alone inherits it. PL is CC74 LEVEL (50 = 0 dB), CC75 MIN, and CC76 MAX.
 
 ## Preset files and names
 
@@ -224,17 +224,22 @@ Other commands:
 - **Values are absolute.** Selecting a model resets that block to the model's defaults. Params you don't list end up at the default, not at their previous value. The tool waits for the pedal to finish loading defaults before it sends your params.
 - **Selecting an AMP also switches the IR** to that amp's matching cab. The tool always sends AMP before IR, so an IR in the JSON wins.
 
+## Tests
+
+`python -m unittest discover tests` runs offline checks with no pedal: name and unit round trips, alternate-slot model numbers, preset decoding against `tests/fixture_preset.json`, export → apply round trip, and a dry run of every preset with its PL and name rules. Run it after changing `mg400.py`, `data/mg400.json` or any preset.
+
 ## Known limits
 
-- PL MAX (CC76) is inferred from the CC order and has not been checked on the pedal.
-- **Always set the delay subdivision.** DIGI DELAY has `SUBDIV` (CC57) with these values, confirmed on the pedal:
+- PL MAX (CC76) is stored in the preset: confirmed by reading the edit buffer back. Its effect with the pedal toe down has not been measured.
+- **Always set the delay subdivision.** Every delay model has `SUBDIV`: CC57 on most of them and CC58 on MODULATE. All of them were found on the pedal. The values were confirmed on DIGI DELAY:
   - `1/32`, `1/8T`, `1/16`, `1/4T`, `1/8`, `1/8D` (dotted eighth, the classic ambient-lead delay), `1/4`
   - The JSON accepts these names.
   - Factory presets can leave it on 1/32, which turns the repeats into a glitchy smear the user described as "bugging".
   - Use `"SUBDIV": "1/4"` unless the part asks for another value.
-  - Subdivision on other delay models is not mapped yet.
+  - Selecting a delay model resets SUBDIV to its default: `1/8D` on ANALOG, DIGI, MODULATE, TAPE ECHO and PHI, and `1/4` on REVERSE and PAN. Older presets that don't set it were tuned with that default, so leave them alone unless the user hears a problem.
+- Every model's param defaults were measured on the pedal (`defaults_verified` in `data/mg400.json`). A few models have params QuickTone's tables don't name. The tool lists them as `P3`/`P4`, or as `KEY`/`SCALE` on HARMONY (inferred names): CHORUS+ index 2, U-VIBE index 3, TOUCH WAH index 3. They are stored and reset by the model, but their role is unknown, so leave them at their defaults.
 - The pedal screen shows names in uppercase, and names are up to 16 ASCII characters.
-- AMP models 30-32 (I DELUXE RVB, I CLASS A30, I FIREMAN) are NUX **Deep Image** amps: captures ("images") of a real Deluxe Reverb, AC30 and Friedman HBE. They are confirmed on the pedal (fw V3.0.3), and they are worth trying when the modeled version sounds off. AMP models 26-29 (MLD bass, STAGEMAN acoustic, VIVO, L STAR) come from QuickTone's tables and have not been individually checked.
+- AMP models 30-32 (I DELUXE RVB, I CLASS A30, I FIREMAN) are NUX **Deep Image** amps: captures ("images") of a real Deluxe Reverb, AC30 and Friedman HBE. They are confirmed on the pedal (fw V3.0.3), and they are worth trying when the modeled version sounds off. AMP models 26-29 (MLD bass, STAGEMAN acoustic, VIVO, L STAR) load on the pedal with their own defaults (checked by reading the edit buffer back), but nobody has judged their sound by ear yet.
 - **NAM captures.** The 10 NAM slots are AMP models `NAM 1` to `NAM 10`, which is CC3 values 33-42. Their params are GAIN, BASS, MIDDLE, TREB and MASTER, on CC24-28.
   - Each pedal holds different captures. Read `nam_slots.json`, which is local and not committed (see `nam_slots.example.json`), to know what is loaded. Ask the user to fill it if it is missing.
   - When a NAM is selected, the pedal switches the IR block off by itself.
